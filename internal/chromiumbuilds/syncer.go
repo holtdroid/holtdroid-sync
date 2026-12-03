@@ -32,7 +32,7 @@ const (
 
 var (
 	products = []struct{ dir, file string }{{browser, "chromium"}, {webview, "webview"}}
-	arches   = []string{"x86_64", "arm64"}
+	Arches   = []string{"x86_64", "arm64"}
 	released = regexp.MustCompile(`(?m)^Released to Android (Stable|Beta):[ \t]*(\S+)[ \t\r]*$`)
 )
 
@@ -43,20 +43,30 @@ type Requirements struct {
 	WebView []snapshotsync.Requirement
 }
 
+type Options struct {
+	Requirements       Requirements
+	Prune              bool
+	MaxAge             time.Duration
+	StableOnly         bool
+	NewestPerMilestone bool
+	Arches             []string
+}
+
 type Syncer struct {
 	client      *github.Client
 	hc          *http.Client
 	owner, name string
-	reqs        Requirements
 	store       storage.Store
-	prune       bool
-	maxAge      time.Duration
-	now         func() time.Time
-	log         *slog.Logger
+	Options
+	now func() time.Time
+	log *slog.Logger
 }
 
-func New(client *github.Client, hc *http.Client, owner, name string, reqs Requirements, store storage.Store, prune bool, maxAge time.Duration) *Syncer {
-	return &Syncer{client: client, hc: hc, owner: owner, name: name, reqs: reqs, store: store, prune: prune, maxAge: maxAge, now: time.Now, log: slog.Default().With("component", "syncer")}
+func New(client *github.Client, hc *http.Client, owner, name string, store storage.Store, opts Options) *Syncer {
+	if len(opts.Arches) == 0 {
+		opts.Arches = Arches
+	}
+	return &Syncer{client: client, hc: hc, owner: owner, name: name, store: store, Options: opts, now: time.Now, log: slog.Default().With("component", "syncer")}
 }
 
 type file struct {
@@ -117,7 +127,7 @@ func (s *Syncer) Sync(ctx context.Context) (layout.Stats, error) {
 		}
 	}
 
-	if s.prune {
+	if s.Prune {
 		for key := range have {
 			if known[key] || !layout.IsAPK(key) {
 				continue
@@ -149,19 +159,17 @@ func (s *Syncer) list(ctx context.Context) ([]release, map[string]bool, error) {
 			if rel.GetDraft() {
 				continue
 			}
-			keys := filesOf(rel.GetTagName(), nil)
-			for _, f := range keys {
+			for _, f := range s.filesOf(rel.GetTagName(), nil) {
 				known[f.key] = true
 			}
-			r, why := parse(rel)
+			r, why := s.parse(rel)
 			if why != "" {
 				s.log.Debug("not ready", "tag", rel.GetTagName(), "why", why)
 				continue
 			}
-			if s.maxAge > 0 && r.released.Before(s.now().Add(-s.maxAge)) {
-				for _, f := range keys {
-					delete(known, f.key)
-				}
+			if why := s.skip(r); why != "" {
+				s.log.Debug("skipped", "tag", r.tag, "why", why)
+				forget(known, r)
 				continue
 			}
 			ready = append(ready, r)
@@ -172,13 +180,42 @@ func (s *Syncer) list(ctx context.Context) ([]release, map[string]bool, error) {
 		opts.Page = resp.NextPage
 	}
 	slices.SortFunc(ready, func(a, b release) int { return slices.Compare(b.version, a.version) })
+	if s.NewestPerMilestone {
+		ready = slices.DeleteFunc(ready, func() func(release) bool {
+			seen := map[int]bool{}
+			return func(r release) bool {
+				if seen[r.milestone()] {
+					forget(known, r)
+					return true
+				}
+				seen[r.milestone()] = true
+				return false
+			}
+		}())
+	}
 	return ready, known, nil
 }
 
-func filesOf(tag string, assets map[string]*github.ReleaseAsset) []file {
+func (s *Syncer) skip(r release) string {
+	if s.StableOnly && !r.stable {
+		return "not a Stable release"
+	}
+	if s.MaxAge > 0 && r.released.Before(s.now().Add(-s.MaxAge)) {
+		return "older than maxAge"
+	}
+	return ""
+}
+
+func forget(known map[string]bool, r release) {
+	for _, f := range r.files {
+		delete(known, f.key)
+	}
+}
+
+func (s *Syncer) filesOf(tag string, assets map[string]*github.ReleaseAsset) []file {
 	var out []file
 	for _, p := range products {
-		for _, arch := range arches {
+		for _, arch := range s.Arches {
 			name := fmt.Sprintf("%s-%s-%s.apk", p.file, tag, arch)
 			out = append(out, file{key: p.dir + "/" + tag + "/" + name, dir: p.dir, arch: arch, asset: assets[name]})
 		}
@@ -186,7 +223,7 @@ func filesOf(tag string, assets map[string]*github.ReleaseAsset) []file {
 	return out
 }
 
-func parse(rel *github.RepositoryRelease) (release, string) {
+func (s *Syncer) parse(rel *github.RepositoryRelease) (release, string) {
 	tag := rel.GetTagName()
 	version, err := parseVersion(tag)
 	if err != nil {
@@ -206,7 +243,7 @@ func parse(rel *github.RepositoryRelease) (release, string) {
 			assets[a.GetName()] = a
 		}
 	}
-	files := filesOf(tag, assets)
+	files := s.filesOf(tag, assets)
 	for _, f := range files {
 		if f.asset == nil {
 			return release{}, "waiting for " + f.key
@@ -298,9 +335,9 @@ func (s *Syncer) apply(m *layout.Meta, r release, f file) {
 	m.Tags["version"] = r.tag
 	m.Tags["milestone"] = strconv.Itoa(r.milestone())
 	setOrDelete(m.Tags, "channel", r.channel)
-	reqs := s.reqs.Browser
+	reqs := s.Requirements.Browser
 	if f.dir == webview {
-		reqs = s.reqs.WebView
+		reqs = s.Requirements.WebView
 	}
 	sdk := 0
 	for _, q := range reqs {

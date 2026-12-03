@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -25,13 +26,16 @@ type Config struct {
 	GitHub struct {
 		Token secrets.Ref
 	}
-	Repo         string
-	Requirements chromiumbuilds.Requirements
-	Interval     time.Duration
-	Prune        bool
-	MaxAge       time.Duration
-	Target       storage.Config
-	Secrets      struct {
+	Repo               string
+	Requirements       chromiumbuilds.Requirements
+	Interval           time.Duration
+	Prune              bool
+	MaxAge             time.Duration
+	StableOnly         bool
+	NewestPerMilestone bool
+	Arches             []string
+	Target             storage.Config
+	Secrets            struct {
 		OpenBao secrets.OpenBaoConfig
 	}
 }
@@ -45,6 +49,7 @@ func defaults() Config {
 		},
 		Interval: 15 * time.Minute,
 		Prune:    true,
+		Arches:   chromiumbuilds.Arches,
 		Target:   storage.Config{Type: "filesystem"},
 	}
 }
@@ -63,6 +68,14 @@ func (c Config) Validate() error {
 	}
 	if c.MaxAge < 0 {
 		errs = append(errs, errors.New("maxAge must not be negative"))
+	}
+	if len(c.Arches) == 0 {
+		errs = append(errs, errors.New("arches must name x86_64, arm64 or both"))
+	}
+	for _, a := range c.Arches {
+		if !slices.Contains(chromiumbuilds.Arches, a) {
+			errs = append(errs, fmt.Errorf("arches: unknown architecture %q, want x86_64 or arm64", a))
+		}
 	}
 	if c.Interval <= 0 {
 		errs = append(errs, errors.New("interval must be positive"))
@@ -121,7 +134,14 @@ func runJob(ctx context.Context, configPath string, once bool) error {
 		return fmt.Errorf("target: %w", err)
 	}
 	owner, name, _ := splitRepo(cfg.Repo)
-	sync := chromiumbuilds.New(client, &http.Client{Timeout: 30 * time.Minute}, owner, name, cfg.Requirements, store, cfg.Prune, cfg.MaxAge)
+	sync := chromiumbuilds.New(client, &http.Client{Timeout: 30 * time.Minute}, owner, name, store, chromiumbuilds.Options{
+		Requirements:       cfg.Requirements,
+		Prune:              cfg.Prune,
+		MaxAge:             cfg.MaxAge,
+		StableOnly:         cfg.StableOnly,
+		NewestPerMilestone: cfg.NewestPerMilestone,
+		Arches:             cfg.Arches,
+	})
 	slog.Info("starting", "version", version, "repo", cfg.Repo, "authenticated", !cfg.GitHub.Token.IsZero())
 
 	pass := func(ctx context.Context) error {

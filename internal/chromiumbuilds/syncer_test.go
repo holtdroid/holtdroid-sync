@@ -98,7 +98,7 @@ func (f *fakeGitHub) syncer(t *testing.T, store storage.Store) *Syncer {
 		t.Fatal(err)
 	}
 	reqs := Requirements{Browser: []snapshotsync.Requirement{{From: 149, MinSDK: 34}, {From: 157, MinSDK: 35}}, WebView: []snapshotsync.Requirement{{From: 149, MinSDK: 34}}}
-	return New(c, f.srv.Client(), "holtdroid", "chromium-builds", reqs, store, true, 0)
+	return New(c, f.srv.Client(), "holtdroid", "chromium-builds", store, Options{Requirements: reqs, Prune: true})
 }
 
 func newStore(t *testing.T) storage.Store {
@@ -144,7 +144,7 @@ func meta(t *testing.T, store storage.Store, key string) layout.Meta {
 func keysOf(tag string) []string {
 	var out []string
 	for _, p := range products {
-		for _, arch := range arches {
+		for _, arch := range Arches {
 			out = append(out, fmt.Sprintf("%s/%s/%s-%s-%s.apk", p.dir, tag, p.file, tag, arch))
 		}
 	}
@@ -324,7 +324,7 @@ func TestMaxAge(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s.maxAge = 3 * 365 * 24 * time.Hour
+	s.MaxAge = 3 * 365 * 24 * time.Hour
 	s.now = func() time.Time { return time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC) }
 	st, err := s.Sync(context.Background())
 	if err != nil {
@@ -332,5 +332,76 @@ func TestMaxAge(t *testing.T) {
 	}
 	if got, want := apks(t, store), keysOf("151.0.1.2"); !slices.Equal(got, want) || st.Pruned != 4 {
 		t.Fatalf("after maxAge %v (%d)", got, st.Pruned)
+	}
+}
+
+func TestStableOnly(t *testing.T) {
+	f := newFake(t)
+	store := newStore(t)
+	s := f.syncer(t, store)
+	f.add("157.0.1.2", stable, false, "x86_64", "arm64")
+	f.add("158.0.1.2", "Released to Android Beta: 2026-10-28T13:27:08Z", true, "x86_64", "arm64")
+	if _, err := s.Sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := apks(t, store); len(got) != 8 {
+		t.Fatalf("both channels %v", got)
+	}
+
+	s.StableOnly = true
+	st, err := s.Sync(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := apks(t, store), keysOf("157.0.1.2"); !slices.Equal(got, want) || st.Pruned != 4 {
+		t.Fatalf("stable only %v (%d)", got, st.Pruned)
+	}
+}
+
+func TestNewestPerMilestone(t *testing.T) {
+	f := newFake(t)
+	store := newStore(t)
+	s := f.syncer(t, store)
+	s.NewestPerMilestone = true
+	f.add("158.0.1.2", stable, false, "x86_64", "arm64")
+	f.add("158.0.3.4", stable, false, "x86_64", "arm64")
+	f.add("159.0.1.2", stable, false, "x86_64", "arm64")
+	f.add("159.0.5.6", stable, false, "x86_64")
+	if _, err := s.Sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	want := slices.Concat(keysOf("158.0.3.4"), keysOf("159.0.1.2"))
+	slices.Sort(want)
+	if got := apks(t, store); !slices.Equal(got, want) {
+		t.Fatalf("newest per milestone %v", got)
+	}
+}
+
+func TestArches(t *testing.T) {
+	f := newFake(t)
+	store := newStore(t)
+	s := f.syncer(t, store)
+	f.add("158.0.1.2", stable, false, "x86_64", "arm64")
+	f.add("159.0.1.2", stable, false, "arm64")
+	if _, err := s.Sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	s.Arches = []string{"arm64"}
+	st, err := s.Sync(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want []string
+	for _, tag := range []string{"158.0.1.2", "159.0.1.2"} {
+		for _, k := range keysOf(tag) {
+			if strings.HasSuffix(k, "-arm64.apk") {
+				want = append(want, k)
+			}
+		}
+	}
+	slices.Sort(want)
+	if got := apks(t, store); !slices.Equal(got, want) || st.Pruned != 2 {
+		t.Fatalf("arm64 only %v (%d)", got, st.Pruned)
 	}
 }
