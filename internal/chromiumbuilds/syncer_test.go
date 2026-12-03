@@ -98,7 +98,7 @@ func (f *fakeGitHub) syncer(t *testing.T, store storage.Store) *Syncer {
 		t.Fatal(err)
 	}
 	reqs := Requirements{Browser: []snapshotsync.Requirement{{From: 149, MinSDK: 34}, {From: 157, MinSDK: 35}}, WebView: []snapshotsync.Requirement{{From: 149, MinSDK: 34}}}
-	return New(c, f.srv.Client(), "holtdroid", "chromium-builds", reqs, store, true)
+	return New(c, f.srv.Client(), "holtdroid", "chromium-builds", reqs, store, true, 0)
 }
 
 func newStore(t *testing.T) storage.Store {
@@ -311,5 +311,26 @@ func TestPrune(t *testing.T) {
 	}
 	if got, want := apks(t, store), keysOf("150.0.1.2"); !slices.Equal(got, want) || st.Pruned != 4 {
 		t.Fatalf("after prune %v (%d)", got, st.Pruned)
+	}
+}
+
+func TestMaxAge(t *testing.T) {
+	f := newFake(t)
+	store := newStore(t)
+	s := f.syncer(t, store)
+	f.add("150.0.1.2", "Released to Android Stable: 2023-01-10T00:00:00Z", false, "x86_64", "arm64")
+	f.add("151.0.1.2", "Released to Android Stable: 2023-03-10T00:00:00Z", false, "x86_64", "arm64")
+	if _, err := s.Sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	s.maxAge = 3 * 365 * 24 * time.Hour
+	s.now = func() time.Time { return time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC) }
+	st, err := s.Sync(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := apks(t, store), keysOf("151.0.1.2"); !slices.Equal(got, want) || st.Pruned != 4 {
+		t.Fatalf("after maxAge %v (%d)", got, st.Pruned)
 	}
 }

@@ -50,11 +50,13 @@ type Syncer struct {
 	reqs        Requirements
 	store       storage.Store
 	prune       bool
+	maxAge      time.Duration
+	now         func() time.Time
 	log         *slog.Logger
 }
 
-func New(client *github.Client, hc *http.Client, owner, name string, reqs Requirements, store storage.Store, prune bool) *Syncer {
-	return &Syncer{client: client, hc: hc, owner: owner, name: name, reqs: reqs, store: store, prune: prune, log: slog.Default().With("component", "syncer")}
+func New(client *github.Client, hc *http.Client, owner, name string, reqs Requirements, store storage.Store, prune bool, maxAge time.Duration) *Syncer {
+	return &Syncer{client: client, hc: hc, owner: owner, name: name, reqs: reqs, store: store, prune: prune, maxAge: maxAge, now: time.Now, log: slog.Default().With("component", "syncer")}
 }
 
 type file struct {
@@ -147,12 +149,19 @@ func (s *Syncer) list(ctx context.Context) ([]release, map[string]bool, error) {
 			if rel.GetDraft() {
 				continue
 			}
-			for _, f := range filesOf(rel.GetTagName(), nil) {
+			keys := filesOf(rel.GetTagName(), nil)
+			for _, f := range keys {
 				known[f.key] = true
 			}
 			r, why := parse(rel)
 			if why != "" {
 				s.log.Debug("not ready", "tag", rel.GetTagName(), "why", why)
+				continue
+			}
+			if s.maxAge > 0 && r.released.Before(s.now().Add(-s.maxAge)) {
+				for _, f := range keys {
+					delete(known, f.key)
+				}
 				continue
 			}
 			ready = append(ready, r)

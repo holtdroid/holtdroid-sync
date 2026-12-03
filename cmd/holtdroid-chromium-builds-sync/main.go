@@ -29,6 +29,7 @@ type Config struct {
 	Requirements chromiumbuilds.Requirements
 	Interval     time.Duration
 	Prune        bool
+	MaxAge       time.Duration
 	Target       storage.Config
 	Secrets      struct {
 		OpenBao secrets.OpenBaoConfig
@@ -59,6 +60,9 @@ func (c Config) Validate() error {
 				errs = append(errs, fmt.Errorf("requirements.%s[%d]: from and minSdk must be positive", name, i))
 			}
 		}
+	}
+	if c.MaxAge < 0 {
+		errs = append(errs, errors.New("maxAge must not be negative"))
 	}
 	if c.Interval <= 0 {
 		errs = append(errs, errors.New("interval must be positive"))
@@ -117,7 +121,7 @@ func runJob(ctx context.Context, configPath string, once bool) error {
 		return fmt.Errorf("target: %w", err)
 	}
 	owner, name, _ := splitRepo(cfg.Repo)
-	sync := chromiumbuilds.New(client, &http.Client{Timeout: 30 * time.Minute}, owner, name, cfg.Requirements, store, cfg.Prune)
+	sync := chromiumbuilds.New(client, &http.Client{Timeout: 30 * time.Minute}, owner, name, cfg.Requirements, store, cfg.Prune, cfg.MaxAge)
 	slog.Info("starting", "version", version, "repo", cfg.Repo, "authenticated", !cfg.GitHub.Token.IsZero())
 
 	pass := func(ctx context.Context) error {

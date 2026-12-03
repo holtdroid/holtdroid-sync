@@ -49,7 +49,9 @@ An APK is copied again when its size changes or it was re-uploaded after the
 copy. Sidecars of the others are rewritten when they no longer match, as when
 a newer release takes over the channel. With `prune` (the default), copies of
 releases that are gone from GitHub are deleted. A release that loses an APK
-keeps its copies, and a failed listing never deletes anything. Give the job
+keeps its copies, and a failed listing never deletes anything. With `maxAge`,
+releases that came out on Android longer ago than that (by the date in the
+notes) are not copied, and with `prune` their copies are deleted. Give the job
 its own target prefix, because it owns everything there.
 
 ## Rate limits
@@ -75,6 +77,7 @@ requirements:                   # the defaults
     - { from: 149, minSdk: 34 }
 interval: 15m
 prune: true
+maxAge: 26280h                  # optional: only releases of the last three years; 0, the default, keeps all
 target:                         # same shape as Holtdroid's storage
   type: s3                      # filesystem | s3
   s3: { endpoint: https://s3.example.com, bucket: holtdroid, prefix: chromium-builds, accessKey: env:S3_ACCESS_KEY, secretKey: env:S3_SECRET_KEY }
